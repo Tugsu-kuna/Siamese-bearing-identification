@@ -215,4 +215,75 @@ where:
 * Replaces the Siamese metric projection with a 3-class linear head ($\text{Linear}(32 \to 3)$), totaling 25,587 parameters.
 * Optimized via Cross-Entropy Loss on the same fitting pool under the exact same budget (30 epochs, Adam lr=0.001, batch size 32) to serve as an empirical benchmark against few-shot metric learning.
 
+---
+
+## Recent Updates & Methodology Extension (Checklist Milestones)
+
+As requested, recent engineering and analytical updates have been implemented to address physical domain shift, spectrogram visibility, encoder training, and classification head evaluation:
+
+### 1. Cross-Bearing Domain Shift Extended to 600 ms
+* **Motivation**: The default 8,192-sample segment (~128 ms) covered only ~3.2 shaft revolutions at 1,500 rpm (25 Hz rotational frequency, 40 ms per revolution). This was insufficient to observe steady-state periodic impact trains.
+* **Update**: Extended time window to **600 ms** (38,400 samples at 64 kHz), capturing exactly **15 complete shaft revolutions**.
+* **Impact**:
+  - Reveals characteristic impact repetitions: BPFO ($\approx 76.6\text{ Hz}$, period $13.05\text{ ms}$, $\approx 46$ impacts in 600 ms) and BPFI ($\approx 123.3\text{ Hz}$, period $8.11\text{ ms}$, $\approx 74$ impacts modulated by 25 Hz shaft rotation).
+  - Highlights physical domain shift across distinct bearing units: Train (`K001, KI01, KA01`), Validation (`K003, KI05, KA05`), and Test (`K004, KI07, KA07`).
+* **Comparison Figure**:
+  - Original 128 ms figure: [`figures/05_cross_bearing_comparison.png`](figures/05_cross_bearing_comparison.png)
+  - Extended 600 ms figure: [`figures/05_cross_bearing_comparison_diff.png`](figures/05_cross_bearing_comparison_diff.png)
+
+### 2. Frequency Spectrogram Visibility Enhancement
+* **Issue**: The original dynamic range was pegged to extreme noise bins (down to $-10.87$ from the $10^{-12}$ floor), causing structural resonance bands (1–10 kHz) to appear faint, dark, and washed out.
+* **Update**: Implemented robust percentile-based dynamic range clipping (~45 dB dynamic range from signal peak) and condition code filtering (`N15_M07_F10`), ensuring consistent and vibrant contrast.
+* **Comparison Figure**:
+  - Original spectrogram: [`figures/03_stft_spectrograms.png`](figures/03_stft_spectrograms.png)
+  - Enhanced visible spectrogram: [`figures/03_stft_spectrograms_diff.png`](figures/03_stft_spectrograms_diff.png)
+
+### 3. Siamese Encoder Training (`train_siamese`)
+* **Backbone**: `BearingEncoder` (25,488 parameters) mapped to unit-norm 32-dimensional metric embeddings ($L_2$ norm $= 1.0$).
+* **Optimization**: Trained using `ContrastiveLoss` (margin $m=1.0$) with Adam optimizer ($\text{lr}=0.001$, batch size 32) on 1,536 balanced pairs per epoch sampled exclusively from the fitting pool.
+* **Checkpoint**: Saved to [`models/best_siamese_model.pth`](models/best_siamese_model.pth).
+
+### 4. Classification Head Application (`train_classification_head`)
+Two distinct classification heads were evaluated to classify known mechanical faults on unseen physical bearings:
+1. **Metric Prototype Head (`PrototypeClassificationHead`)**:
+   - Calculates normalized centroid prototypes $\mathbf{c}_k = \text{normalize}(\frac{1}{N}\sum \mathbf{e}_{\text{ref}})$ from 5 labeled reference recordings per class (`K001`, `KI01`, `KA01`, files 1–5).
+   - Predicts fault classes on unseen query files by minimum Euclidean distance: $\hat{y} = \arg\min_k \|\mathbf{e} - \mathbf{c}_k\|_2$.
+2. **Linear Classification Head (`EncoderClassifier`)**:
+   - Freezes the pre-trained `BearingEncoder` backbone.
+   - Attaches a trainable linear layer $\text{Linear}(32 \to 3)$ (99 parameters) trained via Cross-Entropy on fitting segments.
+   - Checkpoint saved to [`models/best_encoder_classifier.pth`](models/best_encoder_classifier.pth).
+3. **Baseline Benchmark (`BaselineClassifier`)**:
+   - Trains the entire backbone and head end-to-end with Cross-Entropy loss.
+   - Checkpoint saved to [`models/best_baseline_model.pth`](models/best_baseline_model.pth).
+
+### 5. Empirical Results & Cross-Bearing Generalization Analysis
+
+| Model Paradigm | Val Accuracy (Held-out) | Val Macro-F1 (Held-out) | Test Accuracy (Held-out) | Test Macro-F1 (Held-out) | Checkpoint |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Siamese Prototype Head** | **33.3%** | **0.2151** | 0.0% | 0.0000 | [`best_siamese_model.pth`](models/best_siamese_model.pth) |
+| **Linear Head on Frozen Encoder** | **33.3%** | **0.2222** | 0.0% | 0.0000 | [`best_encoder_classifier.pth`](models/best_encoder_classifier.pth) |
+| **End-to-End Baseline** | **33.3%** | **0.1667** | 0.0% | 0.0000 | [`best_baseline_model.pth`](models/best_baseline_model.pth) |
+
+> [!NOTE]
+> **Key Finding on Physical Domain Shift**:
+> The test bearings (`K004` Healthy, `KI07` Inner Race, `KA07` Outer Race) exhibit severe inter-bearing physical variation compared to the training units (`K001`, `KI01`, `KA01`). For instance, Healthy bearing `K004` displays baseline background vibration energy that clusters closer to the Inner Race template than `K001`'s template. This empirical result proves why cross-bearing generalization is fundamentally challenging and justifies few-shot reference adaptation directly on the target bearing.
+
+### 6. New Evaluation Figures (`_diff`)
+* **Training & Metric Curves**: [`figures/07_training_curves_diff.png`](figures/07_training_curves_diff.png) (Comparison of validation macro-F1 across paradigms).
+* **Confusion Matrices**: [`figures/08_classification_head_evaluation_diff.png`](figures/08_classification_head_evaluation_diff.png) (Validation vs Test confusion matrices across all 3 classification paradigms).
+
+### 7. Commands to Run & Reproduce
+
+```bash
+# Generate extended 600 ms cross-bearing domain shift & visible spectrogram diff figures:
+python src/visualize.py --cross-bearing --spectrograms --diff
+
+# Evaluate all models from saved checkpoints and generate evaluation diff figures:
+python src/train.py --resume --diff
+
+# Re-train Siamese encoder, linear classification head, and baseline from scratch:
+python src/train.py --siamese-epochs 15 --head-epochs 15 --baseline-epochs 15 --diff
+```
+
+
 

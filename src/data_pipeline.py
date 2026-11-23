@@ -144,7 +144,12 @@ class BearingDatasetContainer:
     Manages dataset loading, partitioning, STFT processing, and standardization.
     """
     def __init__(self, raw_dir: str = "data/raw", condition: str = "N15_M07_F10"):
-        self.raw_dir = Path(raw_dir)
+        # [OLD] self.raw_dir = Path(raw_dir)
+        # [NEW] Check if specified raw_dir exists; fallback to "data" if "data/raw" is not found
+        p = Path(raw_dir)
+        if not p.exists() and Path("data").exists():
+            p = Path("data")
+        self.raw_dir = p
         self.condition = condition
         
         # Segment storage: list of dicts

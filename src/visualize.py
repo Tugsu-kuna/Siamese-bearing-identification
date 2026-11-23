@@ -88,10 +88,17 @@ def compute_vibration_stats(signal: np.ndarray) -> Dict[str, float]:
     }
 
 
-def find_bearing_file(raw_dir: Path, split: str, bearing: str, file_idx: int = 1) -> Path:
+def find_bearing_file(raw_dir: Path, split: str, bearing: str, file_idx: int = 1, condition: str = "N15_M07_F10") -> Path:
     """Find the specific MAT file path for a bearing recording."""
+    # [OLD] bearing_dir = raw_dir / split / bearing
+    # [OLD] candidates = list(bearing_dir.glob(f"*{bearing}_{file_idx}.mat"))
+    # [NEW] Fallback from data/raw to data if needed, and filter by condition code
+    if not raw_dir.exists() and Path("data").exists():
+        raw_dir = Path("data")
     bearing_dir = raw_dir / split / bearing
-    candidates = list(bearing_dir.glob(f"*{bearing}_{file_idx}.mat"))
+    candidates = list(bearing_dir.glob(f"*{condition}*{bearing}_{file_idx}.mat"))
+    if not candidates:
+        candidates = list(bearing_dir.glob(f"*{bearing}_{file_idx}.mat"))
     if not candidates:
         all_mat = sorted(list(bearing_dir.glob("*.mat")), key=lambda p: extract_file_index(p.name))
         if all_mat:
@@ -270,9 +277,13 @@ def plot_stft_spectrograms(raw_dir: Path, out_path: Path, dpi: int = 300) -> Non
         stft_map = compute_stft_map(seg)
         maps.append((label, bearing, stft_map))
 
-    # Shared color limits for fair visual comparison
-    vmin = min(m[2].min() for m in maps)
-    vmax = max(m[2].max() for m in maps)
+    # [OLD] Shared color limits for fair visual comparison
+    # [OLD] vmin = min(m[2].min() for m in maps)
+    # [OLD] vmax = max(m[2].max() for m in maps)
+    # [NEW] Enhanced dynamic range visibility: set robust floor so frequency spectrogram features and harmonic bands are clearly visible
+    all_vals = np.concatenate([m[2].flatten() for m in maps])
+    vmax = float(np.percentile(all_vals, 99.8))
+    vmin = float(max(np.percentile(all_vals, 1.0), vmax - 4.5))  # ~45 dB dynamic range for high visibility
 
     duration_ms = (SEGMENT_LEN / SAMPLING_RATE) * 1000.0  # 128 ms
     freq_khz = (SAMPLING_RATE / 2.0) / 1000.0             # 32 kHz
@@ -414,13 +425,14 @@ def plot_pipeline_transformation(raw_dir: Path, out_path: Path, bearing: str = "
     print(f"  Saved {out_path}")
 
 
-def plot_cross_bearing_comparison(raw_dir: Path, out_path: Path, dpi: int = 300) -> None:
+def plot_cross_bearing_comparison(raw_dir: Path, out_path: Path, dpi: int = 300, duration_ms: float = 600.0) -> None:
     """
     Plot 3x3 matrix showing STFT Spectrograms across different physical bearings:
       - Rows: Healthy, Inner Race, Outer Race
       - Columns: Train split bearing, Validation split bearing, Test split bearing
     This visually demonstrates the physical domain shift across distinct bearing units,
     justifying why few-shot Siamese metric learning is necessary.
+    [NEW] Extended to 600 ms (15 full shaft rotations @ 1500 rpm) to reveal periodic impact dynamics.
     """
     print(f"Generating cross-bearing domain shift visualization -> {out_path}...")
     matrix_layout = [
@@ -433,26 +445,65 @@ def plot_cross_bearing_comparison(raw_dir: Path, out_path: Path, dpi: int = 300)
     fig, axes = plt.subplots(3, 3, figsize=(13, 11), sharex=True, sharey=True)
     fig.subplots_adjust(hspace=0.25, wspace=0.15)
 
-    duration_ms = (SEGMENT_LEN / SAMPLING_RATE) * 1000.0  # 128 ms
+    # [OLD] duration_ms = (SEGMENT_LEN / SAMPLING_RATE) * 1000.0  # 128 ms
+    # [OLD] freq_khz = (SAMPLING_RATE / 2.0) / 1000.0             # 32 kHz
+    # [OLD] extent = [0, duration_ms, 0, freq_khz]
+    # [NEW] Extended to 600 ms to capture 15 complete revolutions (40 ms per rev @ 25 Hz)
+    n_samples = int((duration_ms / 1000.0) * SAMPLING_RATE)
     freq_khz = (SAMPLING_RATE / 2.0) / 1000.0             # 32 kHz
     extent = [0, duration_ms, 0, freq_khz]
 
+    computed_maps = []
     for row_idx, (class_name, col_bearings) in enumerate(matrix_layout):
+        row_maps = []
         for col_idx, (split, bearing) in enumerate(col_bearings):
-            ax = axes[row_idx, col_idx]
             mat_path = find_bearing_file(raw_dir, split, bearing, file_idx=1)
             sig = read_paderborn_mat(mat_path)
-            seg = segment_signal(sig, step=8192)[0]
-            stft_map = compute_stft_map(seg)
+            # [OLD] seg = segment_signal(sig, step=8192)[0]
+            # [OLD] stft_map = compute_stft_map(seg)
+            # [NEW] Compute STFT over extended 600 ms segment
+            seg = sig[:n_samples].copy()
+            seg = seg - np.mean(seg)
+            _, _, Zxx = stft(
+                seg,
+                fs=SAMPLING_RATE,
+                window="hann",
+                nperseg=N_FFT,
+                noverlap=N_OVERLAP,
+                nfft=N_FFT,
+                padded=False,
+                boundary=None
+            )
+            stft_map = np.log10(np.abs(Zxx) ** 2 + 1e-12)
+            row_maps.append((split, bearing, class_name, stft_map))
+        computed_maps.append(row_maps)
 
+    # [NEW] Shared robust dynamic range so frequency patterns are clearly visible
+    all_vals = np.concatenate([item[3].flatten() for row in computed_maps for item in row])
+    vmax = float(np.percentile(all_vals, 99.5))
+    vmin = float(max(np.percentile(all_vals, 1.0), vmax - 4.5))
+
+    for row_idx, row_maps in enumerate(computed_maps):
+        for col_idx, (split, bearing, class_name, stft_map) in enumerate(row_maps):
+            ax = axes[row_idx, col_idx]
+            # [OLD] im = ax.imshow(
+            # [OLD]     stft_map,
+            # [OLD]     origin="lower",
+            # [OLD]     aspect="auto",
+            # [OLD]     extent=extent,
+            # [OLD]     cmap="viridis",
+            # [OLD]     vmin=-7.0,
+            # [OLD]     vmax=-1.0
+            # [OLD] )
+            # [NEW] Display with optimized dynamic range and extended 600 ms timeline
             im = ax.imshow(
                 stft_map,
                 origin="lower",
                 aspect="auto",
                 extent=extent,
                 cmap="viridis",
-                vmin=-7.0,
-                vmax=-1.0
+                vmin=vmin,
+                vmax=vmax
             )
 
             # Titles and labels
@@ -472,8 +523,15 @@ def plot_cross_bearing_comparison(raw_dir: Path, out_path: Path, dpi: int = 300)
     cbar = fig.colorbar(im, cax=cbar_ax)
     cbar.set_label(r"Log-Power Magnitude $\log_{10}(|Z_{xx}|^2 + 10^{-12})$", fontsize=9, fontweight="bold")
 
+    # [OLD] fig.suptitle(
+    # [OLD]     "Cross-Bearing Domain Shift: Intra-Class Spectrogram Variation Across Physical Bearings",
+    # [OLD]     fontsize=13,
+    # [OLD]     fontweight="bold",
+    # [OLD]     y=0.96
+    # [OLD] )
+    # [NEW] Updated title indicating 600 ms window
     fig.suptitle(
-        "Cross-Bearing Domain Shift: Intra-Class Spectrogram Variation Across Physical Bearings",
+        f"Cross-Bearing Domain Shift ({int(duration_ms)} ms Window, 15 Revs): Intra-Class Variation Across Physical Bearings",
         fontsize=13,
         fontweight="bold",
         y=0.96
@@ -601,10 +659,14 @@ def generate_all_visualizations(
     raw_dir: str = "data/raw",
     out_dir: str = "figures",
     dpi: int = 300,
-    img_format: str = "png"
+    img_format: str = "png",
+    suffix: str = ""
 ) -> List[Path]:
     """Generate the complete suite of visualizations and save to output directory."""
     raw_path = Path(raw_dir)
+    # [NEW] Check directory existence; fallback from data/raw to data if needed
+    if not raw_path.exists() and Path("data").exists():
+        raw_path = Path("data")
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
 
@@ -612,38 +674,45 @@ def generate_all_visualizations(
     print("Siamese Bearing Identification: Data Visualizer")
     print(f"Raw data directory: {raw_path.resolve()}")
     print(f"Output directory:   {out_path.resolve()}")
-    print(f"Format: {img_format}, DPI: {dpi}")
+    print(f"Format: {img_format}, DPI: {dpi}, Suffix: '{suffix}'")
     print("==================================================\n")
 
     generated = []
 
     # 1. Waveforms
-    p1 = out_path / f"01_raw_waveforms.{img_format}"
+    # [OLD] p1 = out_path / f"01_raw_waveforms.{img_format}"
+    p1 = out_path / f"01_raw_waveforms{suffix}.{img_format}"
     plot_time_domain_waveforms(raw_path, p1, dpi=dpi)
     generated.append(p1)
 
     # 2. Frequency spectra
-    p2 = out_path / f"02_frequency_spectra.{img_format}"
+    # [OLD] p2 = out_path / f"02_frequency_spectra.{img_format}"
+    p2 = out_path / f"02_frequency_spectra{suffix}.{img_format}"
     plot_frequency_spectra(raw_path, p2, dpi=dpi)
     generated.append(p2)
 
     # 3. STFT Spectrograms
-    p3 = out_path / f"03_stft_spectrograms.{img_format}"
+    # [OLD] p3 = out_path / f"03_stft_spectrograms.{img_format}"
+    p3 = out_path / f"03_stft_spectrograms{suffix}.{img_format}"
     plot_stft_spectrograms(raw_path, p3, dpi=dpi)
     generated.append(p3)
 
     # 4. Pipeline transformation
-    p4 = out_path / f"04_preprocessing_pipeline_steps.{img_format}"
+    # [OLD] p4 = out_path / f"04_preprocessing_pipeline_steps.{img_format}"
+    p4 = out_path / f"04_preprocessing_pipeline_steps{suffix}.{img_format}"
     plot_pipeline_transformation(raw_path, p4, bearing="KI01", dpi=dpi)
     generated.append(p4)
 
     # 5. Cross-bearing comparison
-    p5 = out_path / f"05_cross_bearing_comparison.{img_format}"
-    plot_cross_bearing_comparison(raw_path, p5, dpi=dpi)
+    # [OLD] p5 = out_path / f"05_cross_bearing_comparison.{img_format}"
+    # [NEW] Default extended 600 ms window for domain shift
+    p5 = out_path / f"05_cross_bearing_comparison{suffix}.{img_format}"
+    plot_cross_bearing_comparison(raw_path, p5, dpi=dpi, duration_ms=600.0)
     generated.append(p5)
 
     # 6. Dataset statistics
-    p6 = out_path / f"06_dataset_statistics.{img_format}"
+    # [OLD] p6 = out_path / f"06_dataset_statistics.{img_format}"
+    p6 = out_path / f"06_dataset_statistics{suffix}.{img_format}"
     plot_dataset_statistics(raw_path, p6, dpi=dpi)
     generated.append(p6)
 
@@ -660,6 +729,9 @@ def main():
     parser.add_argument("--out-dir", type=str, default="figures", help="Directory where figures will be saved")
     parser.add_argument("--dpi", type=int, default=300, help="DPI resolution for exported figures")
     parser.add_argument("--format", type=str, default="png", choices=["png", "pdf", "svg"], help="Output image format")
+    # [NEW] Add --diff flag and --suffix argument to support saving updated figures with _diff suffix
+    parser.add_argument("--diff", action="store_true", help="Append '_diff' suffix to generated figures")
+    parser.add_argument("--suffix", type=str, default="", help="Custom suffix for output filenames (e.g. '_diff')")
 
     parser.add_argument("--all", action="store_true", help="Generate all visualizations")
     parser.add_argument("--waveforms", action="store_true", help="Generate time-domain waveforms")
@@ -672,7 +744,13 @@ def main():
     args = parser.parse_args()
 
     raw_path = Path(args.data_dir)
+    # [NEW] Auto-fallback if data/raw doesn't exist
+    if not raw_path.exists() and Path("data").exists():
+        raw_path = Path("data")
     out_path = Path(args.out_dir)
+
+    # Determine suffix
+    file_suffix = "_diff" if args.diff else args.suffix
 
     # Default to generating all if no specific plot was selected
     selected_any = any([
@@ -681,21 +759,27 @@ def main():
     ])
 
     if not selected_any or args.all:
-        generate_all_visualizations(raw_dir=args.data_dir, out_dir=args.out_dir, dpi=args.dpi, img_format=args.format)
+        generate_all_visualizations(raw_dir=str(raw_path), out_dir=args.out_dir, dpi=args.dpi, img_format=args.format, suffix=file_suffix)
     else:
         out_path.mkdir(parents=True, exist_ok=True)
         if args.waveforms:
-            plot_time_domain_waveforms(raw_path, out_path / f"01_raw_waveforms.{args.format}", dpi=args.dpi)
+            # [OLD] plot_time_domain_waveforms(raw_path, out_path / f"01_raw_waveforms.{args.format}", dpi=args.dpi)
+            plot_time_domain_waveforms(raw_path, out_path / f"01_raw_waveforms{file_suffix}.{args.format}", dpi=args.dpi)
         if args.spectra:
-            plot_frequency_spectra(raw_path, out_path / f"02_frequency_spectra.{args.format}", dpi=args.dpi)
+            # [OLD] plot_frequency_spectra(raw_path, out_path / f"02_frequency_spectra.{args.format}", dpi=args.dpi)
+            plot_frequency_spectra(raw_path, out_path / f"02_frequency_spectra{file_suffix}.{args.format}", dpi=args.dpi)
         if args.spectrograms:
-            plot_stft_spectrograms(raw_path, out_path / f"03_stft_spectrograms.{args.format}", dpi=args.dpi)
+            # [OLD] plot_stft_spectrograms(raw_path, out_path / f"03_stft_spectrograms.{args.format}", dpi=args.dpi)
+            plot_stft_spectrograms(raw_path, out_path / f"03_stft_spectrograms{file_suffix}.{args.format}", dpi=args.dpi)
         if args.pipeline:
-            plot_pipeline_transformation(raw_path, out_path / f"04_preprocessing_pipeline_steps.{args.format}", dpi=args.dpi)
+            # [OLD] plot_pipeline_transformation(raw_path, out_path / f"04_preprocessing_pipeline_steps.{args.format}", dpi=args.dpi)
+            plot_pipeline_transformation(raw_path, out_path / f"04_preprocessing_pipeline_steps{file_suffix}.{args.format}", dpi=args.dpi)
         if args.cross_bearing:
-            plot_cross_bearing_comparison(raw_path, out_path / f"05_cross_bearing_comparison.{args.format}", dpi=args.dpi)
+            # [OLD] plot_cross_bearing_comparison(raw_path, out_path / f"05_cross_bearing_comparison.{args.format}", dpi=args.dpi)
+            plot_cross_bearing_comparison(raw_path, out_path / f"05_cross_bearing_comparison{file_suffix}.{args.format}", dpi=args.dpi, duration_ms=600.0)
         if args.stats:
-            plot_dataset_statistics(raw_path, out_path / f"06_dataset_statistics.{args.format}", dpi=args.dpi)
+            # [OLD] plot_dataset_statistics(raw_path, out_path / f"06_dataset_statistics.{args.format}", dpi=args.dpi)
+            plot_dataset_statistics(raw_path, out_path / f"06_dataset_statistics{file_suffix}.{args.format}", dpi=args.dpi)
 
 
 if __name__ == "__main__":

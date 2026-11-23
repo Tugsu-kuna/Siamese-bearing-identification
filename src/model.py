@@ -167,6 +167,88 @@ class BaselineClassifier(nn.Module):
         return self.encoder(x, normalize=True)
 
 
+# [NEW] EncoderClassifier: Explicit module to attach a classification head on top of a pre-trained BearingEncoder
+class EncoderClassifier(nn.Module):
+    """
+    Classification model that applies a classification head on top of a trained BearingEncoder.
+    Supports:
+      - freeze_encoder=True: Encoder weights are frozen; only the classification head is trained.
+      - freeze_encoder=False: End-to-end fine-tuning of encoder + classification head.
+    """
+    def __init__(
+        self,
+        encoder: BearingEncoder,
+        num_classes: int = 3,
+        embedding_dim: int = 32,
+        freeze_encoder: bool = True
+    ):
+        super().__init__()
+        self.encoder = encoder
+        self.freeze_encoder = freeze_encoder
+        self.classifier = nn.Linear(embedding_dim, num_classes)
+
+        if self.freeze_encoder:
+            for p in self.encoder.parameters():
+                p.requires_grad = False
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Forward pass applying classification head onto unit-norm embeddings."""
+        if self.freeze_encoder:
+            with torch.no_grad():
+                emb = self.encoder(x, normalize=True)
+        else:
+            emb = self.encoder(x, normalize=True)
+        logits = self.classifier(emb)
+        return logits
+
+    def extract_embedding(self, x: torch.Tensor) -> torch.Tensor:
+        return self.encoder(x, normalize=True)
+
+
+# [NEW] PrototypeClassificationHead: Metric-based few-shot classification head using labeled reference prototypes
+class PrototypeClassificationHead:
+    """
+    Metric-based Classification Head (Few-shot Nearest-Centroid / Nearest-Reference):
+    Classifies queries based on Euclidean distance to class centroid templates computed
+    from a small set of labeled reference recordings.
+    """
+    def __init__(self, device: torch.device):
+        self.device = device
+        self.class_templates = {}
+
+    def fit_references(self, encoder: BearingEncoder, reference_items):
+        """Compute normalized class centroids from reference items."""
+        encoder.eval()
+        ref_embs = {0: [], 1: [], 2: []}
+        with torch.no_grad():
+            for item in reference_items:
+                x = torch.from_numpy(item["map"]).unsqueeze(0).unsqueeze(0).float().to(self.device)
+                emb = encoder(x, normalize=True).squeeze(0)
+                ref_embs[item["class"]].append(emb)
+
+        self.class_templates = {}
+        for c in [0, 1, 2]:
+            if ref_embs[c]:
+                stacked = torch.stack(ref_embs[c], dim=0)
+                centroid = torch.mean(stacked, dim=0)
+                centroid = F.normalize(centroid, p=2, dim=0)
+                self.class_templates[c] = centroid
+
+    def predict(self, encoder: BearingEncoder, x_batch: torch.Tensor) -> torch.Tensor:
+        """Assign class with minimum Euclidean distance to class prototype."""
+        encoder.eval()
+        with torch.no_grad():
+            embs = encoder(x_batch, normalize=True)  # (B, 32)
+            dists = []
+            for c in [0, 1, 2]:
+                template = self.class_templates[c].unsqueeze(0)  # (1, 32)
+                d = torch.norm(embs - template, p=2, dim=1)      # (B,)
+                dists.append(d)
+            stacked_dists = torch.stack(dists, dim=1)  # (B, 3)
+            preds = torch.argmin(stacked_dists, dim=1)
+            return preds
+
+
 def count_parameters(model: nn.Module) -> int:
     """Return total number of trainable parameters in model."""
     return sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -194,4 +276,10 @@ if __name__ == "__main__":
     print("Baseline logits shape:", logits.shape)
     print(f"Total encoder parameters: {count_parameters(encoder):,}")
     print(f"Total baseline parameters: {count_parameters(baseline):,}")
+
+    # [NEW] Test EncoderClassifier with frozen encoder
+    enc_classifier = EncoderClassifier(encoder, num_classes=3, freeze_encoder=True)
+    logits_enc = enc_classifier(dummy_input1)
+    print("EncoderClassifier logits shape:", logits_enc.shape)
+    print(f"EncoderClassifier trainable parameters (head only): {count_parameters(enc_classifier):,}")
     print("Model tests passed successfully!")
