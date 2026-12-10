@@ -15,4 +15,11 @@ venv/
 # Scripts & Local tools
 download_data.py
 
+# Caches and Archives
+*.npz
+results/dataset_cache_meta.json
+*.zip
+*.pyc
+.matplotlib_cache/
+
 
