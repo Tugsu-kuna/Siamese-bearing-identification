@@ -344,7 +344,7 @@ def train_siamese_seed(
     patience: int = 6,
     batch_size: int = 32,
     lr: float = 0.001,
-    margin: float = 1.0,
+    margin: float = 1.4,
     pairs_per_epoch: int = 1920,
 ) -> Dict:
     print(f"\n--- Training Siamese Network [seed={seed}] ---", flush=True)
@@ -367,6 +367,7 @@ def train_siamese_seed(
 
     history = {"epoch": [], "train_loss": [], "val_acc": [], "val_macro_f1": [], "val_macro_recall": []}
     best_val_f1 = -1.0
+    best_loss_at_best = float("inf")
     best_epoch = -1
     no_improve = 0
     t0 = time.time()
@@ -400,9 +401,12 @@ def train_siamese_seed(
         history["val_macro_f1"].append(val_f1)
         history["val_macro_recall"].append(val_rec)
 
-        is_best = val_f1 > best_val_f1 + 1e-6
+        is_best = (val_f1 > best_val_f1 + 1e-6) or (
+            abs(val_f1 - best_val_f1) <= 1e-6 and avg_loss < best_loss_at_best - 1e-6
+        )
         if is_best:
             best_val_f1 = val_f1
+            best_loss_at_best = avg_loss
             best_epoch = epoch
             no_improve = 0
             torch.save({
@@ -504,6 +508,7 @@ def train_baseline_seed(
 
     history = {"epoch": [], "train_loss": [], "val_acc": [], "val_macro_f1": [], "val_macro_recall": []}
     best_val_f1 = -1.0
+    best_loss_at_best = float("inf")
     best_epoch = -1
     no_improve = 0
     t0 = time.time()
@@ -537,9 +542,12 @@ def train_baseline_seed(
         history["val_macro_f1"].append(val_f1)
         history["val_macro_recall"].append(val_rec)
 
-        is_best = val_f1 > best_val_f1 + 1e-6
+        is_best = (val_f1 > best_val_f1 + 1e-6) or (
+            abs(val_f1 - best_val_f1) <= 1e-6 and avg_loss < best_loss_at_best - 1e-6
+        )
         if is_best:
             best_val_f1 = val_f1
+            best_loss_at_best = avg_loss
             best_epoch = epoch
             no_improve = 0
             torch.save({

@@ -87,7 +87,7 @@ class SiameseNetwork(nn.Module):
 class ContrastiveLoss(nn.Module):
     """Contrastive loss attracting matching pairs (y=1) and separating non-matching pairs with margin."""
 
-    def __init__(self, margin: float = 1.0, reduction: str = "mean"):
+    def __init__(self, margin: float = 1.4, reduction: str = "mean"):
         super().__init__()
         self.margin = margin
         self.reduction = reduction
