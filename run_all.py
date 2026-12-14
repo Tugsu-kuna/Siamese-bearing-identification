@@ -41,10 +41,12 @@ def main() -> None:
     py = sys.executable
     t_total = time.time()
 
-    # 0. Auto-download Paderborn .mat files if missing
+    # 0. Auto-download Paderborn .mat files if missing or incomplete (< 240 files)
     data_path = Path(args.data_dir)
-    if not (data_path / "train").exists() and not (data_path / "raw" / "train").exists():
-        dl_dest = data_path / "raw" if args.data_dir == "data" else data_path
+    resolved_data = data_path if (data_path / "train").exists() else data_path / "raw"
+    mat_count = sum(1 for _ in resolved_data.glob("*/*/*N15_M07_F10*.mat")) if resolved_data.exists() else 0
+    if mat_count < 240:
+        dl_dest = data_path / "raw" if args.data_dir == "data" and not (data_path / "train").exists() else resolved_data
         run_step([py, "-u", "download_data.py", "--dest", str(dl_dest)], "Downloading Paderborn Dataset")
 
     # 1. Data pipeline

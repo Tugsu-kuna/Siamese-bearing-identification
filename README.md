@@ -9,7 +9,7 @@ Few-shot bearing fault identification using Siamese Neural Networks on the **Pad
 The objective of this project is to classify known bearing health states (**Healthy**, **Inner_race**, **Outer_race**) on unseen physical bearings using a limited number of labeled reference recordings (1, 5, or 10 reference files per class) via metric learning.
 
 ### 1.1 Dataset & Bearing Partitioning
-All necessary input `.mat` files are included locally in `data/` (no external downloads required):
+The 240 required `.mat` files are downloaded automatically on first run via [`download_data.py`](download_data.py) from the Zenodo Paderborn mirror into `data/raw/{train,val,test}/{bearing}` (requires `7z` or `unrar`):
 * **Operating Condition**: `N15_M07_F10` (1,500 rpm rotational speed, 0.7 Nm load torque, 1,000 N radial force)
 * **Channel & Sampling**: `vibration_1` at **64 kHz**, 20 four-second recordings per bearing (~256,000 samples/file)
 * **Total Files Used**: **240** `.mat` recordings (`N15_M07_F10` across 12 bearings, 20 files each)
