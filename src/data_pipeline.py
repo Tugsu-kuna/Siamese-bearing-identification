@@ -127,7 +127,7 @@ def whiten_envelope_to_2d(
     feat_64: np.ndarray, healthy_mean: np.ndarray, target_shape: Tuple[int, int] = TARGET_SHAPE
 ) -> np.ndarray:
     """Whiten 64-bin envelope SNR against Healthy baseline and resize to (128, 128)."""
-    w = np.log1p(np.maximum(0.0, feat_64 / healthy_mean - 1.2)).astype(np.float32)
+    w = np.log1p(np.maximum(0.0, feat_64 / healthy_mean - 1.9)).astype(np.float32)
     t = torch.from_numpy(w).view(1, 1, 1, 64).expand(1, 1, target_shape[0], 64)
     return F.interpolate(t, size=target_shape, mode="bilinear", align_corners=False).squeeze().numpy().astype(np.float32)
 
