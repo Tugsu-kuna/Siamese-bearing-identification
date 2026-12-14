@@ -55,8 +55,8 @@ class BearingEncoder(nn.Module):
             nn.ReLU(inplace=True),
             nn.MaxPool2d(kernel_size=2, stride=2),
         )
-        self.gap = nn.AdaptiveAvgPool2d((1, 1))
-        self.fc = nn.Linear(64, embedding_dim)
+        self.gap = nn.AdaptiveAvgPool2d((1, 8))
+        self.fc = nn.Linear(64 * 8, embedding_dim)
 
     def forward(self, x: torch.Tensor, normalize: bool = True) -> torch.Tensor:
         out = self.block1(x)

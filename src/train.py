@@ -322,6 +322,18 @@ def _param_norm(model: nn.Module) -> float:
     return float(sum(p.detach().norm().item() for p in model.parameters()))
 
 
+def augment_spectrogram(x: torch.Tensor) -> torch.Tensor:
+    """Training-only domain randomization: time-roll, smooth frequency-band gain, and slight noise."""
+    batch_size = x.shape[0]
+    for i in range(batch_size):
+        x[i] = torch.roll(x[i], shifts=random.randint(0, x.shape[-1] - 1), dims=-1)
+    band_gain = torch.empty((batch_size, 1, 8, 1), device=x.device).uniform_(0.7, 1.3)
+    band_gain = torch.nn.functional.interpolate(
+        band_gain, size=(x.shape[2], 1), mode="bilinear", align_corners=False
+    )
+    return x * band_gain + 0.03 * torch.randn_like(x)
+
+
 def train_siamese_seed(
     seed: int,
     container: BearingDatasetContainer,
@@ -346,7 +358,7 @@ def train_siamese_seed(
 
     model = SiameseNetwork(encoder=BearingEncoder(embedding_dim=32)).to(device)
     criterion = ContrastiveLoss(margin=margin).to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
 
     init_norm = _param_norm(model)
     num_params = count_parameters(model)
@@ -483,7 +495,7 @@ def train_baseline_seed(
 
     model = BaselineClassifier(encoder=BearingEncoder(embedding_dim=32), num_classes=3).to(device)
     criterion = nn.CrossEntropyLoss().to(device)
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=1e-4)
 
     init_norm = _param_norm(model)
     num_params = count_parameters(model)

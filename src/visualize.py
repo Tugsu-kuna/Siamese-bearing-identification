@@ -412,12 +412,13 @@ def generate_all_visualizations(
         out_path / f"05_cross_bearing_comparison.{img_format}",
         out_path / f"06_dataset_statistics.{img_format}",
     ]
-    plot_time_domain_waveforms(data_path, generated[0], dpi=dpi)
-    plot_frequency_spectra(data_path, generated[1], dpi=dpi)
-    plot_stft_spectrograms(data_path, generated[2], dpi=dpi)
-    plot_pipeline_transformation(data_path, generated[3], norm_mean=container.mean, norm_std=container.std, dpi=dpi)
-    plot_cross_bearing_comparison(data_path, generated[4], dpi=dpi)
-    plot_dataset_statistics(container, data_path, generated[5], dpi=dpi)
+    resolved_data_path = container.data_dir
+    plot_time_domain_waveforms(resolved_data_path, generated[0], dpi=dpi)
+    plot_frequency_spectra(resolved_data_path, generated[1], dpi=dpi)
+    plot_stft_spectrograms(resolved_data_path, generated[2], dpi=dpi)
+    plot_pipeline_transformation(resolved_data_path, generated[3], norm_mean=container.mean, norm_std=container.std, dpi=dpi)
+    plot_cross_bearing_comparison(resolved_data_path, generated[4], dpi=dpi)
+    plot_dataset_statistics(container, resolved_data_path, generated[5], dpi=dpi)
     print(f"Generated {len(generated)} figures in {out_path.resolve()}", flush=True)
     return generated
 

@@ -34,7 +34,7 @@ import numpy as np
 import scipy.io as sio
 import torch
 import torch.nn.functional as F
-from scipy.signal import stft
+from scipy.signal import hilbert, stft
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -64,9 +64,9 @@ BEARING_SPLITS: Dict[str, Dict[str, List[str]]] = {
 }
 
 SAMPLING_RATE = 64000
-SEGMENT_LEN = 8192
-FIT_STEP = 4096
-EVAL_STEP = 8192
+SEGMENT_LEN = 65536
+FIT_STEP = 16384
+EVAL_STEP = 65536
 N_FFT = 512
 N_OVERLAP = 448
 TARGET_SHAPE = (128, 128)
@@ -110,6 +110,28 @@ def segment_signal(signal: np.ndarray, step: int, seg_len: int = SEGMENT_LEN) ->
     return segments
 
 
+def compute_envelope_snr_batch(segments: List[np.ndarray]) -> np.ndarray:
+    """Compute 64-bin Hilbert envelope SNR spectrum (5-260 Hz, 4 Hz max-pooled bins)."""
+    if not segments:
+        return np.empty((0, 64), dtype=np.float32)
+    arr = np.stack(segments, axis=0)
+    env = np.abs(hilbert(arr, axis=1))
+    env = env - env.mean(axis=1, keepdims=True)
+    spec = np.abs(np.fft.rfft(env, axis=1))
+    bg = spec[:, 5:300].mean(axis=1, keepdims=True) + 1e-8
+    snr = spec[:, 5:261] / bg
+    return snr.reshape(snr.shape[0], 64, 4).max(axis=2).astype(np.float32)
+
+
+def whiten_envelope_to_2d(
+    feat_64: np.ndarray, healthy_mean: np.ndarray, target_shape: Tuple[int, int] = TARGET_SHAPE
+) -> np.ndarray:
+    """Whiten 64-bin envelope SNR against Healthy baseline and resize to (128, 128)."""
+    w = np.log1p(np.maximum(0.0, feat_64 / healthy_mean - 1.2)).astype(np.float32)
+    t = torch.from_numpy(w).view(1, 1, 1, 64).expand(1, 1, target_shape[0], 64)
+    return F.interpolate(t, size=target_shape, mode="bilinear", align_corners=False).squeeze().numpy().astype(np.float32)
+
+
 def compute_stft_maps_batch(
     segments: List[np.ndarray], target_shape: Tuple[int, int] = TARGET_SHAPE
 ) -> np.ndarray:
@@ -117,7 +139,7 @@ def compute_stft_maps_batch(
     if not segments:
         return np.empty((0, target_shape[0], target_shape[1]), dtype=np.float32)
 
-    seg_array = np.stack(segments, axis=0)  # (N, 8192)
+    seg_array = np.stack(segments, axis=0)
     _, _, zxx = stft(
         seg_array,
         fs=SAMPLING_RATE,
@@ -129,9 +151,9 @@ def compute_stft_maps_batch(
         boundary=None,
         axis=-1,
     )
-    log_maps = np.log10(np.abs(zxx) ** 2 + 1e-12).astype(np.float32)  # (N, 257, 121)
+    log_maps = np.log10(np.abs(zxx) ** 2 + 1e-12).astype(np.float32)
 
-    tensor = torch.from_numpy(log_maps).unsqueeze(1)  # (N, 1, 257, 121)
+    tensor = torch.from_numpy(log_maps).unsqueeze(1)
     resized = F.interpolate(
         tensor, size=target_shape, mode="bilinear", align_corners=False
     )
@@ -156,6 +178,8 @@ class BearingDatasetContainer:
         use_cache: bool = True,
     ):
         self.data_dir = Path(data_dir)
+        if not (self.data_dir / "train").exists() and (self.data_dir / "raw" / "train").exists():
+            self.data_dir = self.data_dir / "raw"
         self.condition = condition
         self.cache_path = Path(cache_path) if cache_path else None
         self.use_cache = use_cache
@@ -388,7 +412,7 @@ class BearingDatasetContainer:
                             raise ValueError(f"Unexpected file index {f_idx} for {mat_path}")
 
                         segs = segment_signal(sig, step=step, seg_len=SEGMENT_LEN)
-                        maps = compute_stft_maps_batch(segs, target_shape=TARGET_SHAPE)
+                        maps = compute_envelope_snr_batch(segs)
                         for s_idx in range(len(maps)):
                             target_list.append({
                                 "map": maps[s_idx],
@@ -402,16 +426,19 @@ class BearingDatasetContainer:
 
                     print(f"  [{split:5s}] {cls_name:10s} {bearing}: 20 files -> {bearing_seg_count} segments", flush=True)
 
-        # Compute scalar mean and std strictly on fitting maps only, then freeze
+        # Compute Healthy fitting-pool mean envelope spectrum strictly on fitting pool, then whiten all splits
+        fit_healthy = np.stack([item["map"] for item in self.fit_segments if item["class"] == 0], axis=0)
+        healthy_mean = fit_healthy.mean(axis=0) + 1e-6
+
+        for seg_list in (self.fit_segments, self.ref_pool_segments, self.val_segments, self.test_segments):
+            for item in seg_list:
+                item["map"] = whiten_envelope_to_2d(item["map"], healthy_mean, target_shape=TARGET_SHAPE)
+
         all_fit_maps = np.stack([item["map"] for item in self.fit_segments], axis=0)
         self.mean = float(np.mean(all_fit_maps))
         self.std = float(np.std(all_fit_maps))
         if self.std < 1e-8:
             self.std = 1.0
-
-        for seg_list in (self.fit_segments, self.ref_pool_segments, self.val_segments, self.test_segments):
-            for item in seg_list:
-                item["map"] = ((item["map"] - self.mean) / self.std).astype(np.float32)
 
         self.is_standardized = True
         self.preprocessing_time_sec = float(time.time() - t0)
