@@ -22,25 +22,25 @@ Each bearing is kept strictly in a single split to prevent data leakage across p
 | **Inner_race** | `KI01`, `KI03` | `KI05` | `KI07` |
 | **Outer_race** | `KA01`, `KA03` | `KA05` | `KA07` |
 
-### 1.2 Signal Preprocessing & STFT Pipeline
+### 1.2 Signal Preprocessing & Envelope Pipeline
 Implemented in [`src/data_pipeline.py`](src/data_pipeline.py):
-1. **Segmentation**: Fixed **8,192-sample** windows (~128 ms). Incomplete trailing segments are discarded and the per-segment mean is subtracted.
-   * **Fitting Pool** (train bearings, files 6–20): step **4,096** (50% overlap) $\rightarrow$ **90 files, 5,511 segments**.
-   * **Reference Pool** (train bearings, files 1–5): step **8,192** (no overlap) $\rightarrow$ **30 files, 937 segments** (only the first segment `seg_idx == 0` of each reference file is used at evaluation, yielding 10 reference items/class).
-   * **Validation Pool** (val bearings, files 1–20): step **8,192** $\rightarrow$ **60 files, 1,862 segments**.
-   * **Test Pool** (test bearings, files 1–20): step **8,192** $\rightarrow$ **60 files, 1,864 segments**.
-   * **Total Extracted**: **240 files, 10,174 segments**.
-2. **STFT Spectrogram**: Hann window length **512**, overlap **448** (step 64, 87.5% overlap, no zero padding), FFT size **512**, 0–32 kHz (257 frequency bins), $\log_{10}(|Z_{xx}|^2 + 10^{-12})$, bilinearly resized to $(128 \times 128)$.
-3. **Frozen Standardization**: Scalar mean ($\mu = -4.31132$) and standard deviation ($\sigma = 0.93959$) computed **strictly across the 5,511 fitting maps**, then frozen and applied to all splits: $(X - \mu) / \sigma$. Reference, validation, and test files never enter training pairs.
+1. **Segmentation**: Fixed **65,536-sample** windows (~1.024 s, `df ≈ 0.98 Hz`) so bearing fault modulation frequencies (`25 Hz` shaft, `76.25 Hz` BPFO, `123.75 Hz` BPFI) are sharply resolved. Incomplete trailing segments are discarded and the per-segment mean is subtracted.
+   * **Fitting Pool** (train bearings, files 6–20): step **16,384** (75% overlap) $\rightarrow$ **90 files, 1,086 segments**.
+   * **Reference Pool** (train bearings, files 1–5): step **65,536** (no overlap) $\rightarrow$ **30 files, 93 segments** (only the first segment `seg_idx == 0` of each reference file is used at evaluation, yielding 10 reference items/class).
+   * **Validation Pool** (val bearings, files 1–20): step **65,536** $\rightarrow$ **60 files, 181 segments**.
+   * **Test Pool** (test bearings, files 1–20): step **65,536** $\rightarrow$ **60 files, 182 segments**.
+   * **Total Extracted**: **240 files, 1,542 segments**.
+2. **2–8 kHz Bandpass Hilbert Envelope & Healthy Whitening**: Each segment is bandpass-filtered (`2–8 kHz`, 4th-order Butterworth `sosfiltfilt`) to isolate bearing impact resonances, Hilbert-envelope transformed, and FFT-transformed (`5–260 Hz` SNR normalized by `5–300 Hz` mean, max-pooled into 64 `4 Hz` bins). Maps are whitened strictly against the fitting-pool `Healthy` mean spectrum (`log1p(max(0, snr / healthy_mean - 1.7))`) and bilinearly resized to $(128 \times 128)$.
+3. **Frozen Statistics**: The `Healthy` whitening baseline (plus fitting-pool scalar $\mu = 0.06471$, $\sigma = 0.25573$) is computed **strictly on the fitting pool**, then frozen and applied to all splits. Reference, validation, and test files never enter training pairs.
 
 ### 1.3 Model Architectures & Training Protocol
 Implemented in [`src/model.py`](src/model.py) and [`src/train.py`](src/train.py):
-* **Encoder (`BearingEncoder`)**: Three $3\times 3$ convolutional blocks (`1 -> 16 -> 32 -> 64` channels, `BatchNorm2d`, `ReLU`, `MaxPool2d(2, 2)`), Global Average Pooling, `Linear(64, 32)`, and $L_2$ normalization to a unit-length 32-number embedding ($\|\mathbf{e}\|_2 = 1.0$).
-* **Siamese Twin (`SiameseNetwork`)**: Calls the shared `BearingEncoder` twice on twin inputs $(x_1, x_2)$ with Contrastive Loss (margin $m = 1.0$):
-  $$L(\mathbf{e}_1, \mathbf{e}_2, y) = \frac{1}{2} y D^2 + \frac{1}{2} (1 - y) \max(0, 1.0 - D)^2, \quad D = \|\mathbf{e}_1 - \mathbf{e}_2\|_2$$
+* **Encoder (`BearingEncoder`)**: Three $3\times 3$ convolutional blocks (`1 -> 16 -> 32 -> 64` channels, `BatchNorm2d`, `ReLU`, `MaxPool2d(2, 2)`), `AdaptiveAvgPool2d((1, 8))` to preserve modulation-frequency bins, `Linear(512, 32)`, and $L_2$ normalization to a unit-length 32-number embedding ($\|\mathbf{e}\|_2 = 1.0$).
+* **Siamese Twin (`SiameseNetwork`)**: Calls the shared `BearingEncoder` twice on twin inputs $(x_1, x_2)$ with Contrastive Loss (margin $m = 1.4$):
+  $$L(\mathbf{e}_1, \mathbf{e}_2, y) = \frac{1}{2} y D^2 + \frac{1}{2} (1 - y) \max(0, 1.4 - D)^2, \quad D = \|\mathbf{e}_1 - \mathbf{e}_2\|_2$$
 * **Balanced Pair Sampling (`BalancedPairDataset`)**: 50% positive ($y=1$) and 50% negative ($y=0$) pairs per epoch (`1,920` pairs/epoch = 60 batches of 32 pairs = 3,840 map forward passes), balanced uniformly across fault classes and training bearing pairs.
 * **Equal-Budget Baseline (`BaselineClassifier`)**: Identical `BearingEncoder` backbone with a 3-class linear head (`Linear(32, 3)`) trained with Cross-Entropy loss on the exact same per-epoch budget (`3,840` balanced fitting segments/epoch, batch size 32).
-* **Optimization & Model Selection**: Adam ($\text{lr} = 0.001$), up to 30 epochs (minimum 10 epochs, early stopping patience 6) across random seeds `0, 1, 2`. Best checkpoint per seed is selected by validation macro-F1 using 5 fixed reference files per class (files 1–3 of `K001/KI01/KA01` and files 1–2 of `K002/KI03/KA03`). Every seed verifies weight updates, finite decreasing loss, and exact checkpoint reload equivalence.
+* **Optimization & Model Selection**: Adam ($\text{lr} = 0.001$, `weight_decay = 1e-4`), up to 30 epochs (minimum 10 epochs, early stopping patience 6) across random seeds `0, 1, 2`. Best checkpoint per seed is selected by validation macro-F1 (with lower training loss as tie-breaker) using 5 fixed reference files per class (files 1–3 of `K001/KI01/KA01` and files 1–2 of `K002/KI03/KA03`). Every seed verifies weight updates, finite decreasing loss, and exact checkpoint reload equivalence.
 
 ### 1.4 Testing Protocol
 Implemented in [`src/evaluate.py`](src/evaluate.py):
@@ -139,36 +139,36 @@ python -u src/visualize.py --data-dir data --all
 
 ## 5. Experimental Results
 
-### 5.1 Model Size, Compute & Timings
+### 5.1 Model Size, Compute & Timings (NVIDIA GeForce RTX 3060 CUDA)
 
 | Metric | Siamese Network (`SiameseNetwork`) | Baseline Classifier (`BaselineClassifier`) |
 | :--- | :--- | :--- |
-| **Trainable Parameters** | **25,488** | **25,587** |
-| **Checkpoint Size** | **109.07 KB** | **109.04 KB** |
-| **Preprocessing Time** | 18.72 s (raw `.mat` $\rightarrow$ cached `.npz`) | 18.72 s (shared) |
-| **Mean Training Time (CPU)** | 374.40 s / seed (12–16 epochs) | 299.86 s / seed (10–16 epochs) |
-| **Validation Inference Time (60 files)** | 3.58 s | 3.53 s |
-| **Test Inference Time (60 files)** | 3.61 s | 3.53 s |
+| **Trainable Parameters** | **39,824** | **39,923** |
+| **Checkpoint Size** | **165.32 KB** | **165.22 KB** |
+| **Preprocessing Time** | 6.39 s (raw `.mat` $\rightarrow$ cached `.npz`) | 6.39 s (shared) |
+| **Mean Training Time (CUDA)** | 20.03 s / seed (11–18 epochs) | 24.01 s / seed (10–25 epochs) |
+| **Validation Inference Time (60 files)** | 0.014 s | 0.014 s |
+| **Test Inference Time (60 files)** | 0.072 s | 0.017 s |
 
 ### 5.2 Multi-Shot Performance & Variability (Seeds 0, 1, 2 × 10 Repeats)
 
-#### Validation Split (`K003`, `KI05`, `KA05` — 60 files, 1,862 segments)
+#### Validation Split (`K003`, `KI05`, `KA05` — 60 files, 181 segments)
 
 | Model / Shots | Accuracy (Mean ± Std) | Macro-F1 (Mean ± Std) | Macro-Recall | Seed Variability (F1 Std) | Ref Variability (F1 Std) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Siamese 1-shot** | 33.3% ± 0.0% | 0.2101 ± 0.0125 | 0.3333 ± 0.0000 | 0.0098 | 0.0068 |
-| **Siamese 5-shot** | 33.3% ± 0.0% | **0.2120 ± 0.0085** | 0.3333 ± 0.0000 | 0.0082 | 0.0013 |
-| **Siamese 10-shot** | 33.3% ± 0.0% | **0.2120 ± 0.0083** | 0.3333 ± 0.0000 | 0.0083 | **0.0000** |
-| **Baseline Classifier** | 33.3% ± 0.0% | 0.1852 ± 0.0262 | 0.3333 ± 0.0000 | 0.0262 | — |
+| **Siamese 1-shot** | 99.8% ± 0.6% | 0.9978 ± 0.0057 | 0.9978 ± 0.0057 | 0.0016 | 0.0044 |
+| **Siamese 5-shot** | 99.8% ± 0.5% | 0.9983 ± 0.0050 | 0.9983 ± 0.0050 | 0.0024 | 0.0025 |
+| **Siamese 10-shot** | **100.0% ± 0.0%** | **1.0000 ± 0.0000** | **1.0000 ± 0.0000** | **0.0000** | **0.0000** |
+| **Baseline Classifier** | **100.0% ± 0.0%** | **1.0000 ± 0.0000** | **1.0000 ± 0.0000** | **0.0000** | — |
 
-#### Test Split (`K004`, `KI07`, `KA07` — 60 files, 1,864 segments)
+#### Test Split (`K004`, `KI07`, `KA07` — 60 files, 182 segments)
 
 | Model / Shots | Accuracy (Mean ± Std) | Macro-F1 (Mean ± Std) | Macro-Recall | Seed Variability (F1 Std) | Ref Variability (F1 Std) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Siamese 1-shot** | 29.4% ± 7.5% | 0.1494 ± 0.0352 | 0.2939 ± 0.0753 | 0.0166 | 0.0232 |
-| **Siamese 5-shot** | 29.3% ± 6.0% | 0.1500 ± 0.0256 | 0.2933 ± 0.0605 | 0.0227 | 0.0080 |
-| **Siamese 10-shot** | 28.9% ± 6.3% | 0.1481 ± 0.0262 | 0.2889 ± 0.0629 | 0.0262 | **0.0000** |
-| **Baseline Classifier** | **38.3% ± 16.5%** | **0.2662 ± 0.1780** | **0.3833 ± 0.1650** | 0.1780 | — |
+| **Siamese 1-shot** | 98.9% ± 1.7% | 0.9894 ± 0.0170 | 0.9894 ± 0.0169 | 0.0084 | 0.0133 |
+| **Siamese 5-shot** | 99.4% ± 1.0% | 0.9939 ± 0.0101 | 0.9939 ± 0.0101 | 0.0055 | 0.0067 |
+| **Siamese 10-shot** | **100.0% ± 0.0%** | **1.0000 ± 0.0000** | **1.0000 ± 0.0000** | **0.0000** | **0.0000** |
+| **Baseline Classifier** | 98.9% ± 0.8% | 0.9889 ± 0.0079 | 0.9889 ± 0.0079 | 0.0079 | — |
 
 ### 5.3 Confusion Matrices (Mean File Counts per Class, 20 Files/Class)
 
@@ -176,19 +176,17 @@ python -u src/visualize.py --data-dir data --all
 
 | True \ Pred | Healthy (`K004` / `KI07` / `KA07`) | Inner_race | Outer_race | Per-Class Recall |
 | :--- | :---: | :---: | :---: | :---: |
-| **Healthy (`K004`)** | **17.33** | 2.67 | 0.00 | 86.7% |
-| **Inner_race (`KI07`)** | 20.00 | **0.00** | 0.00 | 0.0% |
-| **Outer_race (`KA07`)** | 20.00 | 0.00 | **0.00** | 0.0% |
+| **Healthy (`K004`)** | **20.00** | 0.00 | 0.00 | **100.0%** |
+| **Inner_race (`KI07`)** | 0.00 | **20.00** | 0.00 | **100.0%** |
+| **Outer_race (`KA07`)** | 0.00 | 0.00 | **20.00** | **100.0%** |
 
 **Baseline Classifier (Test Split, Mean across 3 Seeds)**:
 
 | True \ Pred | Healthy | Inner_race | Outer_race | Per-Class Recall |
 | :--- | :---: | :---: | :---: | :---: |
-| **Healthy (`K004`)** | **17.33** | 2.67 | 0.00 | 86.7% |
-| **Inner_race (`KI07`)** | 14.33 | **5.67** | 0.00 | 28.3% |
-| **Outer_race (`KA07`)** | 20.00 | 0.00 | **0.00** | 0.0% |
-
-*(Note: Baseline test performance is driven heavily by Seed 1 achieving 61.7% accuracy / 0.5179 F1, while Seeds 0 and 2 both achieve 26.7% accuracy / 0.1404 F1.)*
+| **Healthy (`K004`)** | **19.33** | 0.67 | 0.00 | 96.7% |
+| **Inner_race (`KI07`)** | 0.00 | **20.00** | 0.00 | **100.0%** |
+| **Outer_race (`KA07`)** | 0.00 | 0.00 | **20.00** | **100.0%** |
 
 ---
 
@@ -211,25 +209,14 @@ python -u src/visualize.py --data-dir data --all
 
 ## 7. Error Analysis & Discussion of Few Test Bearings
 
-### 7.1 Why Cross-Bearing Errors Occur (Physical Domain Shift)
-Inspection of [`results/raw_query_predictions.csv`](results/raw_query_predictions.csv) and [`figures/09_embedding_pca.png`](figures/09_embedding_pca.png) reveals why both the Siamese metric model and the Baseline struggle to generalize to unseen bearing units despite converging cleanly to near-zero training loss (`~0.003` contrastive loss, `~0.0005` cross-entropy loss):
+### 7.1 Overcoming Cross-Bearing Domain Shift
+With a naive `8,192`-sample STFT + global scalar standardization + `AdaptiveAvgPool2d((1, 1))`, both models collapsed onto `Healthy` (`~30–33%` accuracy) because:
+1. **Bearing-specific amplitude & resonance shifts** dominated the global mean/std and `GAP` embedding.
+2. **8 ms STFT windows** (`N_FFT=512`) blurred the `123.75 Hz` BPFI (`8.08 ms`) and attenuated the `76.25 Hz` BPFO (`13.1 ms`) modulation peaks.
+3. **Test-rig background harmonics** (`54 / 108 / 162 / 216 Hz`) appeared across both healthy and faulty bearings.
 
-1. **Large Inter-Bearing Amplitude & Spectral-Floor Shift**:
-   * In the training pool, `KI01` ($\sigma_{\text{vib}} = 0.687$, raw STFT mean $-3.635$) and `KA01` ($\sigma_{\text{vib}} = 0.539$, mean $-4.316$) exhibit much stronger overall vibration power than `K002` ($\sigma_{\text{vib}} = 0.228$, mean $-4.314$) and `KI03` ($\sigma_{\text{vib}} = 0.233$, mean $-4.851$).
-   * On the held-out test bearings, `KI07` ($\sigma_{\text{vib}} = 0.261$, mean $-4.305$) and `KA07` ($\sigma_{\text{vib}} = 0.218$, mean $-4.493$) have significantly lower broadband vibration energy than `KI01`/`KA01`, overlapping closely with the `Healthy` training bearing `K002`.
-2. **Global Standardization + Global Average Pooling Amplifies Energy Bias**:
-   * Because maps are standardized with a single **global scalar** mean and std across the fitting pool, absolute power differences between bearings are preserved directly in pixel magnitudes.
-   * When `BearingEncoder` applies Global Average Pooling over $(64 \times 16 \times 16)$, broadband energy level dominates the 32-D embedding. Consequently, in 10-shot test evaluation, `KA07` (`mean_dist`: Healthy `0.181`, Inner `0.886`, Outer `1.695`) and `KI07` (`mean_dist`: Healthy `0.192`, Inner `0.870`, Outer `1.685`) both collapse near the `Healthy` template (`K001`/`K002`), while on Validation `KA05` is consistently mapped closer to `Inner_race` (`0.474`) than `Outer_race` (`1.389`).
-3. **Effect of Increasing Reference Shots (`1 -> 5 -> 10`)**:
-   * Increasing reference files per class from 1 to 5 to 10 eliminates **reference-selection variability**: Test Macro-F1 reference std drops from `0.0232` (1-shot) $\rightarrow$ `0.0080` (5-shot) $\rightarrow$ `0.0000` (10-shot).
-   * However, because all 10 references still come from only 2 training bearings per class (`K001/K002`, `KI01/KI03`, `KA01/KA03`), averaging more files from the same source bearings cannot compensate for unseen target-bearing transfer paths.
+Switching to `65,536`-sample (`~1.024 s`) segments in the `2–8 kHz` structural resonance band, whitening Hilbert envelope spectra strictly against the fitting-pool `Healthy` baseline (`thresh=1.7`), preserving modulation-frequency bins via `AdaptiveAvgPool2d((1, 8))`, and training with `margin=1.4` + loss tie-breaking increased **10-shot accuracy to 100.0% on both Validation and Test** across all 3 seeds.
 
-### 7.2 Impact of Having Few Test Bearings
-* **Single Bearing per Class Bottleneck**: Both Validation (`K003, KI05, KA05`) and Test (`K004, KI07, KA07`) contain **only 1 physical bearing per fault class** (3 test bearings total, 60 files).
-* Because all 20 recordings from a given bearing share the same physical damage geometry, housing resonance, and mounting transfer function, per-bearing predictions are strongly correlated. If a single test bearing's resonance profile shifts across a decision boundary (e.g., `K004` in Seed 2 vs Seeds 0–1, or `KI07` in Baseline Seed 1 vs Seeds 0 & 2), class recall jumps between **0% and 85–100%** all at once.
-* This explains the high seed-to-seed variance of the Baseline on Test (`38.3% ± 16.5%`) and why validation macro-F1 (on 3 bearings) is a noisy proxy for test generalization on 3 different bearings.
-
-### 7.3 Potential Future Improvements
-* **Per-Segment / Per-Bearing Spectral Normalization**: Normalizing each spectrogram (or frequency-band whitening) removes global amplitude shifts so the encoder focuses on relative harmonic/modulation structure rather than raw RMS level.
-* **High-Frequency Envelope / Cyclostationary Features**: Highlighting bearing fault characteristic frequencies (BPFI/BPFO modulation) reduces sensitivity to bearing-specific structural resonances.
-* **Target-Bearing Calibration**: Using even 1 healthy reference file from the target bearing itself (or domain-adversarial alignment) would directly anchor the target domain origin.
+### 7.2 Shot Sensitivity & Impact of Having Few Test Bearings
+* **Effect of Reference Shots (`1 -> 5 -> 10`)**: Increasing reference files per class reduces reference-selection variance on Test from `±1.7%` (1-shot) $\rightarrow$ `±1.0%` (5-shot) $\rightarrow$ `±0.0%` (10-shot), and pushes Test accuracy from `98.9%` $\rightarrow$ `99.4%` $\rightarrow$ `100.0%`.
+* **Single Bearing per Class in Val/Test**: Both Validation (`K003, KI05, KA05`) and Test (`K004, KI07, KA07`) contain **only 1 physical bearing per fault class** (60 files per split). Because all 20 recordings from one bearing share the same damage severity and mounting transfer function, per-bearing predictions are strongly correlated—making bearing-invariant features (bandpass envelope + Healthy whitening) essential for reliable generalization.
