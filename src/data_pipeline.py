@@ -34,7 +34,7 @@ import numpy as np
 import scipy.io as sio
 import torch
 import torch.nn.functional as F
-from scipy.signal import hilbert, stft
+from scipy.signal import butter, hilbert, sosfiltfilt, stft
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -110,11 +110,15 @@ def segment_signal(signal: np.ndarray, step: int, seg_len: int = SEGMENT_LEN) ->
     return segments
 
 
+SOS_2_8_KHZ = butter(4, [2000, 8000], btype="bandpass", fs=SAMPLING_RATE, output="sos")
+
+
 def compute_envelope_snr_batch(segments: List[np.ndarray]) -> np.ndarray:
-    """Compute 64-bin Hilbert envelope SNR spectrum (5-260 Hz, 4 Hz max-pooled bins)."""
+    """Compute 64-bin Hilbert envelope SNR spectrum (5-260 Hz, 4 Hz max-pooled bins) in the 2-8 kHz resonance band."""
     if not segments:
         return np.empty((0, 64), dtype=np.float32)
     arr = np.stack(segments, axis=0)
+    arr = sosfiltfilt(SOS_2_8_KHZ, arr, axis=1)
     env = np.abs(hilbert(arr, axis=1))
     env = env - env.mean(axis=1, keepdims=True)
     spec = np.abs(np.fft.rfft(env, axis=1))
@@ -127,7 +131,7 @@ def whiten_envelope_to_2d(
     feat_64: np.ndarray, healthy_mean: np.ndarray, target_shape: Tuple[int, int] = TARGET_SHAPE
 ) -> np.ndarray:
     """Whiten 64-bin envelope SNR against Healthy baseline and resize to (128, 128)."""
-    w = np.log1p(np.maximum(0.0, feat_64 / healthy_mean - 1.9)).astype(np.float32)
+    w = np.log1p(np.maximum(0.0, feat_64 / healthy_mean - 1.7)).astype(np.float32)
     t = torch.from_numpy(w).view(1, 1, 1, 64).expand(1, 1, target_shape[0], 64)
     return F.interpolate(t, size=target_shape, mode="bilinear", align_corners=False).squeeze().numpy().astype(np.float32)
 
