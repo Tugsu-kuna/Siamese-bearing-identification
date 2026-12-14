@@ -1,8 +1,5 @@
-# Data and models
+# Data
 data/
-models/
-*.pth
-*.pt
 *.mat
 
 # Python env
@@ -11,9 +8,6 @@ __pycache__/
 .venv/
 venv/
 *.ipynb_checkpoints/
-
-# Scripts & Local tools
-download_data.py
 
 # Caches and Archives
 *.npz

@@ -73,24 +73,17 @@ siamese-bearing-fault/
 
 ## 3. Setup & How to Run
 
-### 3.1 Environment Setup
-Using the provided virtual environment (or creating a new Python environment):
+### 3.1 Quick Start (Minimal Commands)
+Clone, install dependencies, and run (trained weights in `models/` are included, and `run_all.py` automatically downloads the Paderborn `.mat` files via `download_data.py` if `data/` is empty — requires `7z` or `unrar` for extraction):
 
-```powershell
-# Create and activate virtual environment (if not using existing .venv)
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-
-# Install exact dependencies
-pip install -r src/requirements.txt
-```
-
-On Linux/macOS:
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
+git clone https://github.com/Tugsu-kuna/Siamese-bearing-identification.git
+cd Siamese-bearing-identification
 pip install -r src/requirements.txt
+python run_all.py --skip-training   # uses included weights (or omit --skip-training to retrain from scratch)
 ```
+
+*(Optional: use a virtual environment with `python3 -m venv .venv && source .venv/bin/activate` before `pip install`.)*
 
 ### 3.2 Run the Complete Software Package
 To verify the entire pipeline quickly using the included trained checkpoints (`models/siamese_seed*.pth`, `models/baseline_seed*.pth`):

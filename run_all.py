@@ -41,6 +41,12 @@ def main() -> None:
     py = sys.executable
     t_total = time.time()
 
+    # 0. Auto-download Paderborn .mat files if missing
+    data_path = Path(args.data_dir)
+    if not (data_path / "train").exists() and not (data_path / "raw" / "train").exists():
+        dl_dest = data_path / "raw" if args.data_dir == "data" else data_path
+        run_step([py, "-u", "download_data.py", "--dest", str(dl_dest)], "Downloading Paderborn Dataset")
+
     # 1. Data pipeline
     dp_cmd = [py, "-u", "src/data_pipeline.py", "--data-dir", args.data_dir]
     if args.no_cache:

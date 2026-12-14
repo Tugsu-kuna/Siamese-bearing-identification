@@ -618,8 +618,8 @@
       165.3154296875
     ],
     "mean_training_time_sec": 20.029561519622803,
-    "mean_val_inference_time_sec": 0.014139493306477865,
-    "mean_test_inference_time_sec": 0.07173879941304524
+    "mean_val_inference_time_sec": 0.015386343002319336,
+    "mean_test_inference_time_sec": 0.030215978622436523
   },
   "baseline": {
     "val": {
@@ -897,7 +897,7 @@
       165.2236328125
     ],
     "mean_training_time_sec": 24.014452536900837,
-    "mean_val_inference_time_sec": 0.013923883438110352,
-    "mean_test_inference_time_sec": 0.016919294993082683
+    "mean_val_inference_time_sec": 0.015204429626464844,
+    "mean_test_inference_time_sec": 0.016216119130452473
   }
 }
